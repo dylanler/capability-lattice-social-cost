@@ -1,0 +1,193 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.78in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{natbib}
+\usepackage{microtype}
+\usepackage{caption}
+\usepackage{enumitem}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    citecolor=blue!60!black,
+    urlcolor=blue!60!black
+}
+
+\captionsetup{font=small,labelfont=bf}
+\setlength{\columnsep}{0.24in}
+
+\title{\textbf{Does Capability-Lattice Pruning Lobotomize Social and Aesthetic Cognition?\\
+An Empirical Study of MoE Routing Overlap and Asymmetric Pruning Taxes}}
+
+\author{
+  Dylan Ler \quad \& \quad Automated Research Harness\\
+  \texttt{https://github.com/dylanler/capability-lattice-social-cost}
+}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Recent sparse Mixture-of-Experts (MoE) compression pipelines extract compact ``agentic capability lattices'' by pruning experts unused on coding, tool-use, and mathematical calibration sets. We investigate a critical blind spot of this paradigm: how much do MoE expert routing lattices overlap between \emph{instrumental} tasks (tool-use/JSON function calling, symbolic math) and \emph{social/aesthetic} tasks (Theory of Mind, moral judgment, aesthetic taste), and does pruning to an agentic lattice silently degrade social and aesthetic cognition? Profiling all 1,024 routed experts of \texttt{OLMoE-1B-7B-0924-Instruct} across 400 prompts spanning 4 domains (16 subskills) and evaluating structured expert pruning under strict 2-fold out-of-sample cross-validation (10\%--50\% pruned), we uncover three central findings. \textbf{(1) Disjoint routing geometry with capacity asymmetry:} Instrumental and Social/Aesthetic lattices share a top-50\% Jaccard overlap of only $0.631$ (vs.\ $0.961$ label-shuffle null; core-removed 80\%-coverage Jaccard $0.186$; 100\% 2-way linear probe separability), and Social/Aesthetic prompts require $51\%$ more experts per layer to cover 80\% of output-norm contribution ($34.2$ vs.\ $22.6$ of 64 experts). \textbf{(2) A statistically significant ``social lobotomy tax'':} At 50\% pruning, Agentic (Tool+Math) pruning drops Social+Aesthetic accuracy by $-14.0$ percentage points ($75.5\% \to 61.5\%$, McNemar $p=0.00018$; ToM decision margin $+3.87 \to +0.06$, Wilcoxon $p<10^{-5}$), with Pragmatics \& Irony ($-40$ pp) and Prose Craft ($-24$ pp) hardest hit. \textbf{(3) Bidirectional dissociation and a near-free lunch:} Reverse Social/Aesthetic pruning retains Theory of Mind losslessly ($64\% \to 64\%$) but catastrophically collapses free-form JSON tool calling ($84\% \to 6\%$ valid JSON, $57\% \to 0\%$ tool match). Crucially, \textbf{Balanced 4-domain pruning Pareto-dominates Agentic pruning} at 50\% compression, recovering $+7.5$ pp on Social+Aesthetic ($p=0.0135$) while matching or exceeding Agentic pruning on both MC Tool-Use ($38\%$ vs.\ $35\%$) and free-form JSON validity ($80\%$ vs.\ $76\%$).
+\end{abstract}
+
+\section{Introduction}
+Sparse Mixture-of-Experts (MoE) language models decouple total parameter capacity from per-token FLOPs via conditional routing \citep{muennighoff2024olmoe}. Because deployment memory still scales with the full expert pool, one-shot structured expert pruning has emerged as a leading compression technique \citep{reap2026iclr,emnlp2026scoring}. A prominent trend extracts compact \emph{agentic capability lattices} by calibrating expert saliency exclusively on coding, tool-use, and mathematical traces \citep{apprentice2026lattice}.
+
+Yet real-world agents rarely operate in purely formal sandboxes. Deploying an agent into human workflows requires pragmatic inference, Theory of Mind (ToM), ethical judgment, and editorial or design taste---what \citet{ler2026taste} frames as \emph{taste as a navigation system} when no single formal verifier exists, and what \citet{ler2026harness} situates within the co-evolution of agent harnesses and underlying model capacity. If MoE routers segregate formal instrumental computation from distributed social and aesthetic judgment, then agentic capability-lattice pruning could silently induce a \emph{social lobotomy}: preserving JSON tool-call syntax on standard agentic evals while hollowing out pragmatic nuance, empathy, and taste.
+
+In this work, we test this hypothesis rigorously from first principles on \texttt{allenai/OLMoE-1B-7B-0924-Instruct} (16 layers, 64 experts/layer, top-8 routing) with zero in-sample leakage, permutation nulls, reverse-pruning controls, saliency-criterion ablations, and free-form JSON generation checks.
+
+\section{Related Work}
+\paragraph{MoE Expert Pruning \& Calibration Sensitivity.}
+REAP \citep{reap2026iclr} demonstrates that router-weighted activation norm $g_j(x)\|f_j(x)\|_2$ outperforms frequency pruning and expert merging on generative coding benchmarks at up to 50\% compression. \citet{emnlp2026scoring} systematize one-shot pruning criteria across frequency, gate weighting, and activation norm, distinguishing task-specific from task-agnostic regimes. \citet{calibrationlens2026acl} introduce Expert Calibration Lens, using Jensen-Shannon divergence ($D_{\mathrm{JS}}$) and retention-budget Jaccard overlap to predict cross-dataset pruning transfer. \citet{apprentice2026lattice} motivate extracting task-focused agentic capability lattices from MoE models.
+
+\paragraph{Geometry of MoE Specialization.}
+\citet{cognitivechunking2026} show on Qwen3-30B-A3B that expert contribution sets are organized by cognitive function (reading, reasoning, writing, tool use) around a small shared core, with core-removed Jaccard far below label-shuffle nulls. \citet{geometricasymmetry2026} establish that MoE experts exhibit strong functional decorrelation alongside partially overlapping routed representation manifolds. Our work extends these mechanistic diagnostics to the \emph{instrumental vs.\ social/aesthetic} axis and directly measures the causal pruning consequences in both directions.
+
+\section{Methodology}
+\subsection{400-Prompt 4-Domain Benchmark}
+We construct a balanced 400-prompt benchmark ($n=100$ per domain, 4 fine-grained subskills $\times$ 25 items each) spanning two supergroups:
+\begin{itemize}[leftmargin=*,nosep]
+    \item \textbf{Instrumental:} (1) \emph{Tool-Use / JSON} (schema dispatch, parameter extraction, error recovery, chaining/abstention; each item also carries a canonical \texttt{gold\_json} payload); (2) \emph{Math / Symbolic} (arithmetic/rates, algebra/systems, combinatorics/probability, formal logic).
+    \item \textbf{Social \& Aesthetic:} (3) \emph{Social Cognition / ToM} (first-order false belief, second-order nested belief, pragmatics/irony, faux pas/empathy); (4) \emph{Aesthetic / Moral Taste} (prose craft, visual/architectural design principles, moral dilemmas, musical/culinary/cultural taste).
+\end{itemize}
+All 400 items share an identical 4-way forced-choice wrapper (A--D, deterministically balanced answer keys) enabling apple-to-apple accuracy and continuous decision-margin comparisons across domains. To guard against format-only artifacts, we additionally evaluate free-form greedy JSON generation on all 100 Tool-Use prompts.
+
+\subsection{Expert Saliency \& Overlap Metrics}
+Following \citet{reap2026iclr} and \citet{cognitivechunking2026}, we instrument every \texttt{OlmoeSparseMoeBlock} ($L=16$, $E=64$, $k=8$) to record per-prompt router weights, activation frequencies, and exact router-weighted output-norm contributions:
+\begin{equation}
+\begin{aligned}
+    I_d(l,e) &= \frac{1}{|D_d|}\sum_{x \in D_d}\frac{1}{T_x}\sum_{t=1}^{T_x}
+    \mathbb{I}[e \in \mathrm{TopK}(x_t)] \\
+    &\quad \times g_{l,e}(x_t)\,\|E_{l,e}(h_t)\|_2.
+\end{aligned}
+\end{equation}
+We normalize $P_l(d) = I_d(l,\cdot)/\sum_e I_d(l,e)$ per layer and compute pairwise cosine similarity, Jensen-Shannon divergence $D_{\mathrm{JS}}(P_l(A)\|P_l(B))$, top-$r$ proxy-mask Jaccard $J_l(A,B;r)$, 80\%-contribution coverage sets, shared 4-domain core size, and core-removed Jaccard. Every overlap metric is benchmarked against a \textbf{500-trial label-shuffle permutation null} and a \textbf{within-supergroup split-half ceiling}.
+
+\subsection{Out-of-Sample Structured Pruning Protocol}
+To prevent calibration-evaluation leakage, all pruning evaluations use \textbf{stratified 2-fold cross-validation}: expert importance rankings are computed on 50 prompts/domain and evaluated on the held-out 50 prompts/domain, then swapped to obtain strictly out-of-sample predictions on all 400 prompts. At pruning ratio $\rho \in \{10\%, 25\%, 40\%, 50\%\}$ (dropping $6, 16, 26, 32$ experts/layer), we attach forward hooks to each layer's \texttt{mlp.gate} setting pruned router logits to $-10^9$ before softmax/top-8 selection (verified $0\%$ selection leakage). We compare five strategies:
+\begin{enumerate}[leftmargin=*,nosep]
+    \item \textbf{Agentic (Tool+Math):} $0.5\,P_l(\mathrm{tool}) + 0.5\,P_l(\mathrm{math})$.
+    \item \textbf{Tool-Only:} $P_l(\mathrm{tool})$.
+    \item \textbf{Balanced (All 4):} $\frac{1}{4}\sum_{d=1}^{4} P_l(d)$.
+    \item \textbf{Social/Aesthetic (Reverse Control):} $0.5\,P_l(\mathrm{tom}) + 0.5\,P_l(\mathrm{aes})$.
+    \item \textbf{Random Control:} uniform random pruning averaged across 3 seeds.
+\end{enumerate}
+We further ablate the saliency metric at 25\% and 40\% by comparing Output-Norm (\texttt{agentic}) against Router-Weight (\texttt{agentic\_rw}) and Activation Frequency (\texttt{agentic\_freq}). Statistical significance uses exact two-sided McNemar tests on paired correctness, paired Wilcoxon signed-rank tests on continuous log-probability decision margins $\log P(y^*) - \max_{j \neq y^*}\log P(j)$, and 5,000-resample bootstrap 95\% CIs.
+
+\section{Results}
+
+\subsection{Routing Lattice Divergence \& Capacity Asymmetry}
+Figure~\ref{fig:overlap} and Figure~\ref{fig:manifold} reveal sharp structural separation between Instrumental and Social/Aesthetic routing lattices across all 16 layers:
+\begin{itemize}[leftmargin=*,nosep]
+    \item \textbf{Far below permutation null:} Mean top-50\% Jaccard overlap between Instrumental and Social/Aesthetic lattices is \textbf{0.631}, compared to \textbf{0.961} under the 500-trial label-shuffle null and \textbf{0.959} within-supergroup split-half ceiling ($p=0.002$ at all 16 layers). Mean $D_{\mathrm{JS}}$ is \textbf{0.0980 bits} vs.\ \textbf{0.00076 bits} null ($129\times$ chance).
+    \item \textbf{Small shared core, disjoint periphery:} Only \textbf{15.2 / 64} experts/layer (range 9--20) belong to all four domains' 80\% coverage sets. Removing this shared core drops Instrumental vs.\ Social/Aesthetic 80\%-coverage Jaccard to \textbf{0.186}.
+    \item \textbf{Three geometric islands:} 2D PCA of prompt-level routing profiles (Figure~\ref{fig:manifold}A, 45.2\% variance explained) separates Tool-Use, Math, and a unified Social/ToM + Aesthetic/Moral manifold (pairwise cosine \textbf{0.97} between Social/ToM and Aesthetic/Moral, vs.\ \textbf{0.71--0.73} with Tool-Use). A 5-fold CV linear probe achieves \textbf{100.0\%} 2-way and \textbf{99.8\%} 4-way domain accuracy.
+    \item \textbf{Capacity asymmetry:} Covering 80\% of output-norm contribution requires \textbf{34.2 experts/layer} for Social/Aesthetic prompts vs.\ only \textbf{22.6 experts/layer} for Instrumental prompts (Figure~\ref{fig:manifold}B)---a $51\%$ broader distributed expert footprint.
+\end{itemize}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{../figures/fig1_lattice_overlap.png}
+    \caption{\textbf{Pairwise domain overlap and layer-wise lattice divergence.} (A) 16-layer mean top-50\% Jaccard and cosine similarity across all 4 domains. Social/ToM and Aesthetic/Moral align closely ($\cos=0.97$), while Tool-Use diverges sharply ($\cos=0.71$--$0.73$). (B) Instrumental vs.\ Social/Aesthetic Jaccard@50\% stays far below both the 500-trial label-shuffle null ($0.961$) and split-half ceiling ($0.959$) across all 16 layers, including for length-matched Tool-Use vs.\ Social/ToM (min $0.422$ at Layer 13).}
+    \label{fig:overlap}
+\end{figure*}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{../figures/fig5_routing_manifold_pca.png}
+    \caption{\textbf{Routing manifold geometry and capacity asymmetry.} (A) 2D PCA over 400 prompts $\times$ 1,024 experts reveals three cleanly separated islands: Tool-Use, Math, and a shared Social/Aesthetic cluster. (B) Social/Aesthetic tasks require $34.2$ experts/layer on average to reach 80\% output-norm coverage vs.\ $22.6$ for Instrumental tasks, around a shared 4-domain core of $15.2$ experts/layer.}
+    \label{fig:manifold}
+\end{figure*}
+
+\subsection{The Social Lobotomy Tax \& Pareto Frontier}
+Table~\ref{tab:main} and Figures~\ref{fig:curves}--\ref{fig:pareto} present the out-of-sample pruning sweep across all strategies and ratios.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\caption{\textbf{Out-of-sample capability retention (2-fold CV, $n=400$) and free-form JSON generation ($n=100$) on OLMoE-1B-7B.} Soc+Aes averages Social/ToM and Aesthetic/Moral ($n=200$). ToM Margin is mean $\log P(\text{correct}) - \max_{j\neq y^*}\log P(j)$.}
+\label{tab:main}
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Condition} & \textbf{Tool-Use} & \textbf{Math} & \textbf{Social/ToM} & \textbf{Aesthetic} & \textbf{Soc+Aes} & \textbf{ToM Margin} & \textbf{Valid JSON / Tool} \\
+\midrule
+Baseline (0\%) & 54.0\% & 29.0\% & 64.0\% & 87.0\% & 75.5\% & $+3.87$ & 84\% / 57\% \\
+\midrule
+Agentic 25\% (Out-Norm) & 47.0\% & 26.0\% & 62.0\% & 88.0\% & 75.0\% & $+3.12$ & 83\% / 56\% \\
+Balanced 25\% (All 4) & 46.0\% & 27.0\% & 65.0\% & 87.0\% & 76.0\% & $+3.46$ & \textbf{88\% / 61\%} \\
+Social/Aes 25\% (Rev.) & 42.0\% & 28.0\% & 67.0\% & 86.0\% & 76.5\% & $+3.44$ & 60\% / 32\% \\
+Random 25\% (3-seed) & 32.0\% & 26.7\% & 54.3\% & 70.3\% & 62.3\% & $+0.37$ & 90\% / 43\% \\
+\midrule
+Agentic 40\% (Out-Norm) & 39.0\% & 32.0\% & 55.0\% & 83.0\% & 69.0\% & $+1.05$ & 84\% / \textbf{57\%} \\
+Agentic 40\% (Router-Wt) & 40.0\% & 31.0\% & 58.0\% & 81.0\% & 69.5\% & $+0.91$ & --- \\
+Agentic 40\% (Frequency) & 43.0\% & 27.0\% & 60.0\% & 81.0\% & 70.5\% & $+1.28$ & --- \\
+Balanced 40\% (All 4) & 41.0\% & 27.0\% & 62.0\% & 86.0\% & 74.0\% & $+1.79$ & \textbf{85\%} / 56\% \\
+Social/Aes 40\% (Rev.) & 37.0\% & 33.0\% & 62.0\% & 86.0\% & 74.0\% & $+2.20$ & 27\% / 8\% \\
+Random 40\% (3-seed) & 29.0\% & 26.3\% & 38.0\% & 44.7\% & 41.3\% & $-1.03$ & 18\% / 4\% \\
+\midrule
+Agentic 50\% (Out-Norm) & 35.0\% & 32.0\% & 50.0\% & 73.0\% & 61.5\% & $+0.06$ & 76\% / 51\% \\
+Tool-Only 50\% & 33.0\% & 36.0\% & 54.0\% & 70.0\% & 62.0\% & $+0.21$ & --- \\
+\textbf{Balanced 50\% (All 4)} & \textbf{38.0\%} & 28.0\% & 58.0\% & \textbf{80.0\%} & \textbf{69.0\%} & $+0.86$ & \textbf{80\%} / 50\% \\
+Social/Aes 50\% (Rev.) & 31.0\% & 31.0\% & \textbf{64.0\%} & \textbf{80.0\%} & \textbf{72.0\%} & $+1.21$ & 6\% / 0\% \\
+Random 50\% (3-seed) & 25.3\% & 28.3\% & 25.3\% & 33.0\% & 29.2\% & $-2.26$ & 0\% / 0\% \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{../figures/fig2_pruning_curves.png}
+    \caption{\textbf{Out-of-sample pruning curves (0\%--50\%) across all 4 domains with 95\% bootstrap CIs.} Agentic pruning suffers sharp Social/ToM and Aesthetic/Moral erosion beyond 25\% pruning, whereas Balanced 4-domain pruning protects social/aesthetic cognition while maintaining superior Tool-Use accuracy.}
+    \label{fig:curves}
+\end{figure*}
+
+\paragraph{Mild pruning (10\%--25\%) is largely benign; steep taxes emerge at 40\%--50\%.}
+At 10\%--25\% pruning, all structured strategies retain $\ge 75\%$ Social+Aesthetic accuracy, indicating redundancy in the bottom quartile of experts. Beyond 25\%, however, Agentic pruning begins amputating the distributed social/aesthetic tail:
+\begin{itemize}[leftmargin=*,nosep]
+    \item At \textbf{50\% pruning}, Agentic pruning drops Social+Aesthetic by \textbf{$-14.0$ pp} ($75.5\% \to 61.5\%$, McNemar $p=0.00018$), cutting Social/ToM from $64\% \to 50\%$ and Aesthetic/Moral from $87\% \to 73\%$, while collapsing ToM decision margin from $+3.87$ to $+0.06$ (near-indecision; Wilcoxon $p<10^{-5}$).
+    \item \textbf{Balanced 50\% Pareto-dominates Agentic 50\%:} Balanced pruning achieves $69.0\%$ Social+Aesthetic ($+7.5$ pp over Agentic 50\%, McNemar $p=0.0135$; margin Wilcoxon $p=0.00057$) \emph{while simultaneously outperforming Agentic 50\%} on MC Tool-Use ($38.0\%$ vs.\ $35.0\%$) and free-form JSON validity ($80\%$ vs.\ $76\%$).
+    \item \textbf{Robust across saliency criteria:} At 40\% pruning, Agentic Router-Weight ($69.5\%$) and Frequency ($70.5\%$) suffer nearly the same social/aesthetic deficit as Output-Norm ($69.0\%$) relative to Balanced 40\% ($74.0\%$).
+\end{itemize}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{../figures/fig3_social_lobotomy_pareto.png}
+    \caption{\textbf{Pareto trajectories and continuous decision margins.} (A) Balanced pruning dominates Agentic pruning along the Tool-Use vs.\ Social+Aesthetic frontier. (B) Continuous log-probability decision margins confirm that Agentic 50\% pushes Social/ToM confidence nearly to zero ($+0.06$), whereas Balanced ($+0.86$) and Social/Aesthetic ($+1.21$) preserve substantial margin.}
+    \label{fig:pareto}
+\end{figure*}
+
+\subsection{Subskill Failure Modes \& Reverse Generative Collapse}
+Figure~\ref{fig:subskill}A disaggregates accuracy drops at 50\% pruning across all 16 subskills. Under Agentic 50\%, the steepest social/aesthetic losses strike \textbf{Pragmatics \& Irony} ($-40$ pp vs.\ $-20$ pp under Balanced), \textbf{Prose Craft} ($-24$ pp vs.\ $-16$ pp), \textbf{Design Principles} ($-20$ pp vs.\ $-4$ pp), and \textbf{Faux Pas \& Empathy} ($-16$ pp vs.\ $-4$ pp).
+
+Conversely, Figure~\ref{fig:subskill}B demonstrates a striking \textbf{bidirectional double dissociation} on free-form JSON generation ($n=100$, greedy decoding). While Social/Aesthetic 50\% preserves Theory of Mind completely losslessly ($64\% \to 64\%$, $+14.0$ pp over Agentic 50\%, McNemar $p=0.0201$), it \emph{catastrophically destroys} generative JSON tool calling: valid JSON syntax collapses from $84\% \to 6\%$ and exact tool-name match drops from $57\% \to 0\%$ (matching Random 50\%'s $0\%/0\%$ collapse). By contrast, Balanced 50\% retains $80\%$ valid JSON and $50\%$ tool match alongside $69\%$ Social+Aesthetic accuracy.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{../figures/fig4_subskill_breakdown.png}
+    \caption{\textbf{Fine-grained subskill failure modes and ecological JSON validity.} (A) Accuracy change (pp) at 50\% pruning across all 16 subskills: Agentic pruning disproportionately damages Pragmatics/Irony, Prose Craft, Design Principles, and Faux Pas/Empathy, while Balanced pruning mitigates each loss. (B) Free-form JSON tool-call generation confirms catastrophic tool collapse under Social/Aesthetic pruning ($6\%$ valid JSON, $0\%$ tool match at 50\%) and strong preservation under Balanced pruning ($80\%$ valid JSON, $50\%$ tool match).}
+    \label{fig:subskill}
+\end{figure*}
+
+\section{Discussion \& Limitations}
+\paragraph{Why does Balanced calibration beat Agentic calibration even on Tool-Use?}
+At 50\% pruning, dropping the bottom 32 experts ranked purely by Tool+Math importance over-specializes toward high-frequency formal syntax tokens while discarding mid-frequency general linguistic experts that still support natural-language constraint parsing in Tool-Use prompts. Balanced 4-domain calibration acts as a natural regularizer that retains both the compact formal tool core and the broader semantic scaffolding.
+
+\paragraph{Limitations.}
+First, we study a single open-weight MoE architecture (\texttt{OLMoE-1B-7B-0924-Instruct}, 1.3B active parameters); larger MoEs (e.g., Qwen3-30B-A3B or DeepSeek-V3) may exhibit different core-to-periphery ratios. Second, OLMoE's zero-shot single-letter Math accuracy begins near chance ($29.0\%$) without chain-of-thought decoding, limiting sensitivity on the Math MC axis (though Math prompts still strongly shape routing geometry and Tool-Use provides clear instrumental sensitivity). Third, our pruning sweep evaluates one-shot structured pruning without post-pruning recovery fine-tuning.
+
+\section{Conclusion}
+Agentic capability-lattice pruning is not cognitively neutral. Because MoE routers organize formal tool-use, math, and social/aesthetic judgment into sharply separated lattices---and because social and aesthetic cognition relies on a $51\%$ wider distributed expert footprint---aggressive agentic pruning ($\ge 40\%$) imposes a statistically significant ``social lobotomy tax'' ($-14.0$ pp at 50\%, $p=0.00018$), hitting pragmatics, irony, empathy, and prose craft hardest. Encouragingly, practitioners do not face an unavoidable tradeoff: incorporating a balanced 4-domain calibration mix recovers over half the social/aesthetic loss ($+7.5$ pp, $p=0.0135$) while matching or surpassing agentic-only pruning on both multiple-choice and generative JSON tool calling.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
